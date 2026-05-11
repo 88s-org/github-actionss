@@ -1,0 +1,88 @@
+# ============================================================
+# 12 - SELF HOSTED RUNNER
+# ============================================================
+#
+# JENKINS EQUIVALENT:
+#   agent { label 'my-linux-node' }
+#
+# SETUP STEPS (one time):
+#   GitHub Repo → Settings → Actions → Runners → New self-hosted runner
+#   Follow the instructions to download and configure the runner agent
+#   The agent registers itself with labels you define (e.g. linux, eks-node)
+#
+# RUNNER LABELS:
+#   Every self-hosted runner gets these default labels automatically:
+#     - self-hosted
+#     - linux / windows / macOS
+#     - x64 / ARM64
+#   You can add custom labels during setup (e.g. eks-node, batch88s, gpu)
+#
+# runs-on SYNTAX:
+#   runs-on: self-hosted                          # any self-hosted runner
+#   runs-on: [self-hosted, linux]                 # linux self-hosted only
+#   runs-on: [self-hosted, linux, eks-node]       # specific labeled runner
+
+name: 12 - Self Hosted Runner
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+
+  # ── Run on ANY self-hosted runner ────────────────────────
+  on-self-hosted:
+    name: Run on Self Hosted
+    runs-on: self-hosted             # Jenkins: agent { label 'self-hosted' }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show runner info
+        run: |
+          echo "Hostname   : $(hostname)"
+          echo "User       : $(whoami)"
+          echo "OS         : $RUNNER_OS"
+          echo "Arch       : $RUNNER_ARCH"
+          echo "Workspace  : $GITHUB_WORKSPACE"
+
+      - name: Tools available on this runner
+        run: |
+          docker --version   2>/dev/null || echo "docker: not installed"
+          kubectl version --client 2>/dev/null || echo "kubectl: not installed"
+          aws --version      2>/dev/null || echo "aws-cli: not installed"
+          java -version      2>/dev/null || echo "java: not installed"
+          node --version     2>/dev/null || echo "node: not installed"
+
+  # ── Run on labeled self-hosted runner ────────────────────
+  on-labeled-runner:
+    name: Run on EKS Node Runner
+    runs-on: [self-hosted, linux, eks-node]   # Jenkins: agent { label 'linux && eks-node' }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Access cluster directly (runner is inside the VPC)
+        run: |
+          kubectl get nodes
+          kubectl get pods -A
+
+  # ── Matrix: some jobs on GitHub-hosted, some on self-hosted
+  mixed-runners:
+    name: Mixed Runners (${{ matrix.runner }})
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest       # GitHub-hosted (internet-facing)
+            env: dev
+          - runner: self-hosted         # your runner (VPC access)
+            env: staging
+          - runner: [self-hosted, linux, eks-node]
+            env: prod
+
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "Deploying to ${{ matrix.env }} on $RUNNER_NAME"

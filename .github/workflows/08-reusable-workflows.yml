@@ -1,0 +1,76 @@
+# ============================================================
+# 08 - REUSABLE WORKFLOWS (Jenkins: Shared Libraries)
+# ============================================================
+#
+# JENKINS EQUIVALENT:
+#   @Library('my-shared-lib') _
+#   import com.myorg.Deploy
+#   def deploy = new Deploy(this)
+#   deploy.toEKS(cluster:'prod', image:'myapp:1.0')
+#
+# GITHUB ACTIONS EQUIVALENT: Two mechanisms
+#
+#   1. REUSABLE WORKFLOWS (.github/workflows/callable-*.yml)
+#      - Called with "uses: org/repo/.github/workflows/file.yml@ref"
+#      - Like a Jenkins shared library PIPELINE TEMPLATE
+#      - Gets its own runner, own environment
+#      - Can pass inputs and secrets
+#
+#   2. COMPOSITE ACTIONS (.github/actions/my-action/action.yml)
+#      - Called with "uses: ./github/actions/my-action"
+#      - Like a Jenkins shared library STEP
+#      - Runs inline in the CALLER's job (no new runner)
+#      - Lighter weight, good for reusable steps
+#
+# This file shows the CALLER workflow.
+# See 08b-reusable-called.yml for the CALLED workflow definition.
+
+name: 08 - Reusable Workflows (Caller)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        options: [ staging, prod ]
+        default: staging
+
+jobs:
+
+  # ── Call a reusable workflow from SAME repo ───────────────
+  # Jenkins: stage('Build') { steps { buildApp() } }  (shared lib call)
+  call-build:
+    name: Call - Build Pipeline
+    uses: ./.github/workflows/08b-reusable-called.yml   # same repo, current ref
+    with:
+      app-name: "devsecops-app"
+      environment: ${{ inputs.environment || 'staging' }}
+      image-tag: ${{ github.sha }}
+    secrets:
+      docker-password: ${{ secrets.DOCKER_PASSWORD }}
+      aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}
+      # OR pass ALL secrets: secrets: inherit  (simpler, less explicit)
+
+  # ── Call a reusable workflow from ANOTHER repo ───────────
+  # Jenkins: @Library('shared-lib@v2') _
+  call-from-org-library:
+    name: Call - Org Security Scan
+    uses: myorg/pipeline-library/.github/workflows/security-scan.yml@v2
+    with:
+      target-image: "ghcr.io/myorg/myapp:latest"
+      severity-threshold: "HIGH"
+    secrets: inherit
+
+  # ── Use output from reusable workflow ────────────────────
+  use-reusable-output:
+    name: Use Build Output
+    needs: call-build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Show output from reusable workflow
+        run: |
+          echo "Image built: ${{ needs.call-build.outputs.image-tag }}"
+          echo "Version    : ${{ needs.call-build.outputs.version }}"

@@ -1,0 +1,198 @@
+# ============================================================
+# 10 - CACHING & ARTIFACTS (Jenkins: stash/unstash, cache)
+# ============================================================
+#
+# JENKINS EQUIVALENT:
+#   stash(name:'built-jar', includes:'target/*.jar')  → upload-artifact
+#   unstash('built-jar')                              → download-artifact
+#   (no built-in cache — needs Workspace Cleanup plugin or custom scripts)
+#
+# GITHUB ACTIONS CONCEPTS:
+#   CACHE     = shared across workflow runs (persist between runs, keyed by hash)
+#               Use for: node_modules, Maven/Gradle deps, pip packages, etc.
+#               Auto-invalidated when key changes (e.g., package-lock.json changes)
+#
+#   ARTIFACT  = files produced by THIS run (scoped to one workflow run)
+#               Use for: JAR files, test reports, Docker images, build outputs
+#               NOT shared across different workflow runs (unless re-uploaded)
+#
+# CACHE SIZE LIMIT: 10 GB per repo (evicted LRU after 7 days of no access)
+
+name: 10 - Caching and Artifacts
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+
+  # ── MAVEN CACHE ───────────────────────────────────────────
+  maven-with-cache:
+    name: Maven Build with Cache
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Option 1: setup-java handles Maven cache automatically
+      - name: Set up JDK with auto Maven cache
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven              # caches ~/.m2/repository
+
+      - name: Build (cache hit = no download, cache miss = downloads + saves)
+        run: mvn clean package -DskipTests
+
+      # Option 2: manual cache control (more flexible)
+      - name: Restore Maven cache manually
+        uses: actions/cache@v4
+        id: maven-cache
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          # If exact match fails, restore from these (partial matches):
+          restore-keys: |
+            maven-${{ runner.os }}-
+            maven-
+
+      - name: Show cache hit status
+        run: |
+          if [ "${{ steps.maven-cache.outputs.cache-hit }}" == "true" ]; then
+            echo "Cache HIT — skipping dependency download"
+          else
+            echo "Cache MISS — downloading dependencies (will be cached for next run)"
+          fi
+
+  # ── NODE.JS CACHE ─────────────────────────────────────────
+  node-with-cache:
+    name: Node.js Build with Cache
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # setup-node handles npm cache automatically
+      - name: Set up Node.js with cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'              # or 'yarn', 'pnpm'
+          # cache key automatically uses package-lock.json hash
+
+      - run: npm ci
+      - run: npm run build
+
+  # ── PYTHON CACHE ─────────────────────────────────────────
+  python-with-cache:
+    name: Python with pip Cache
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'             # caches pip packages
+
+      - run: pip install -r requirements.txt
+      - run: python -m pytest
+
+  # ── DOCKER LAYER CACHE ────────────────────────────────────
+  docker-with-cache:
+    name: Docker Build with Layer Cache
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build with GitHub Actions cache
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: false
+          # Cache Docker layers in GitHub Actions cache
+          cache-from: type=gha
+          cache-to: type=gha,mode=max   # max = cache all layers, not just final
+          tags: myapp:latest
+
+  # ── ARTIFACTS: Upload and Download across jobs ─────────────
+  produce-artifact:
+    name: Produce Artifact
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build something
+        run: |
+          mkdir -p dist
+          echo "Built app v1.0" > dist/app.txt
+          echo "Build number: ${{ github.run_number }}" >> dist/app.txt
+
+      # Jenkins: stash(name:'dist', includes:'dist/**')
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-package             # artifact name (used to download)
+          path: dist/                    # what to upload
+          retention-days: 30             # default: 90 days
+          if-no-files-found: error       # fail if nothing to upload (warn/ignore/error)
+
+  consume-artifact:
+    name: Consume Artifact
+    runs-on: ubuntu-latest
+    needs: produce-artifact
+
+    steps:
+      # Jenkins: unstash('dist')
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-package
+          path: downloaded-dist/        # where to put it on this runner
+
+      - run: cat downloaded-dist/app.txt
+
+  # Upload all artifacts from a matrix
+  matrix-with-artifacts:
+    name: Matrix Artifact Upload (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "built on $RUNNER_OS" > output.txt
+
+      - name: Upload per-OS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: output-${{ matrix.os }}  # unique name per matrix cell
+          path: output.txt
+
+  download-all-matrix-artifacts:
+    name: Merge Matrix Artifacts
+    needs: matrix-with-artifacts
+    runs-on: ubuntu-latest
+
+    steps:
+      # Download ALL artifacts from this run at once
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-outputs/            # each artifact gets its own subfolder
+
+      - run: |
+          echo "All artifacts:"
+          ls -la all-outputs/
+          cat all-outputs/output-ubuntu-latest/output.txt
+          cat all-outputs/output-windows-latest/output.txt

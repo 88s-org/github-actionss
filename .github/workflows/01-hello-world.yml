@@ -1,0 +1,56 @@
+# ============================================================
+# 01 - HELLO WORLD (Jenkins Equivalent: Declarative Pipeline)
+# ============================================================
+#
+# JENKINS EQUIVALENT:
+# pipeline {
+#   agent any
+#   stages {
+#     stage('Hello') {
+#       steps { echo 'Hello World' }
+#     }
+#   }
+# }
+#
+# KEY CONCEPTS:
+#   name        → pipeline name (display in GitHub UI)
+#   on          → triggers (Jenkins: triggers{})
+#   jobs        → collection of jobs
+#   runs-on     → agent (Jenkins: agent any / agent { label 'linux' })
+#   steps       → steps inside a stage
+#   run         → shell command (Jenkins: sh 'command')
+#   uses        → call a reusable Action (Jenkins: shared library step)
+
+name: 01 - Hello World
+
+on:
+  push:
+    branches: [ main ]       # run on every push to main
+  pull_request:
+    branches: [ main ]       # run on PRs targeting main
+  workflow_dispatch:          # allow manual trigger from GitHub UI (Jenkins: Build Now)
+
+jobs:
+  say-hello:                  # job id (unique within workflow)
+    name: Say Hello           # display name in GitHub UI
+    runs-on: ubuntu-latest    # runner OS (Jenkins: agent any)
+
+    steps:
+      - name: Print Hello World
+        run: echo "Hello, DevSecOps Batch 88s!"
+
+      - name: Show runner info
+        run: |
+          echo "Runner OS   : $RUNNER_OS"
+          echo "Runner Arch : $RUNNER_ARCH"
+          echo "Workspace   : $GITHUB_WORKSPACE"
+          echo "Repo        : $GITHUB_REPOSITORY"
+          echo "Branch      : $GITHUB_REF_NAME"
+          echo "Commit SHA  : $GITHUB_SHA"
+          echo "Run number  : $GITHUB_RUN_NUMBER"
+
+      - name: Checkout code
+        uses: actions/checkout@v4   # official Action to clone repo (Jenkins: checkout scm)
+
+      - name: List files
+        run: ls -la

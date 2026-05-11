@@ -1,0 +1,58 @@
+# ============================================================
+# 11 - COMPOSITE ACTION USAGE (Jenkins: shared library steps)
+# ============================================================
+#
+# This workflow uses a COMPOSITE ACTION defined in:
+#   .github/actions/deploy-eks/action.yml
+#
+# A composite action is like a Jenkins shared library METHOD —
+# it groups steps into a reusable unit that runs inline in the
+# caller's job (no new runner started).
+#
+# WHEN TO USE COMPOSITE ACTION vs REUSABLE WORKFLOW:
+#   Composite Action:
+#     - Reusable STEPS within a job
+#     - Runs on the SAME runner as the caller
+#     - Good for: setup, deploy, notify steps
+#
+#   Reusable Workflow:
+#     - Reusable JOBS (full pipeline)
+#     - Gets its OWN runner
+#     - Good for: entire build/deploy pipelines
+
+name: 11 - Composite Action Usage
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Deploy using Composite Action
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Call composite action — Jenkins: deployToEKS(cluster:'prod', image:'myapp:1.0')
+      - name: Deploy to EKS Staging
+        uses: ./.github/actions/deploy-eks   # local composite action
+        with:
+          cluster-name: batch88s-staging
+          namespace: staging
+          image-tag: ${{ github.sha }}
+          aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Deploy to EKS Production
+        uses: ./.github/actions/deploy-eks
+        with:
+          cluster-name: batch88s-prod
+          namespace: production
+          image-tag: ${{ github.sha }}
+          aws-role-arn: ${{ secrets.AWS_PROD_ROLE_ARN }}
+          aws-region: us-east-1

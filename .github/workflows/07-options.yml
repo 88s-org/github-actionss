@@ -1,0 +1,169 @@
+# ============================================================
+# 07 - OPTIONS (Jenkins: options{} block)
+# ============================================================
+#
+# JENKINS EQUIVALENT:
+#   options {
+#     timeout(time:1, unit:'HOURS')          → timeout-minutes: 60
+#     buildDiscarder(...)                    → (GitHub auto-manages, or use API)
+#     disableConcurrentBuilds()              → concurrency: group: ... cancel-in-progress: true
+#     retry(3)                              → uses retry: N on a step
+#     timestamps()                          → timestamps appear automatically in GitHub UI
+#     skipDefaultCheckout()                 → remove the checkout step
+#     ansiColor('xterm')                    → not needed (GitHub renders ANSI automatically)
+#     lock('resource-name')                 → concurrency groups (partial equivalent)
+#   }
+
+name: 07 - Options / Job Control
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+# ── CONCURRENCY (Jenkins: disableConcurrentBuilds()) ─────────
+# Cancel any in-progress run of THIS workflow on the same branch/PR
+# when a new one is triggered. Useful to avoid wasted compute.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}   # unique key per branch
+  cancel-in-progress: true   # cancel old run when new one starts
+  # Set to false if you want to QUEUE instead of cancel (serialize builds)
+
+jobs:
+
+  # ── OPTIONS AT JOB LEVEL ──────────────────────────────────
+  options-demo:
+    name: Options Demo
+    runs-on: ubuntu-latest
+
+    # Timeout — Jenkins: options { timeout(time:30, unit:'MINUTES') }
+    timeout-minutes: 30
+
+    # Concurrency at job level (different from workflow-level)
+    # Only one "deploy" job runs at a time, others queue up
+    concurrency:
+      group: deploy-staging          # all jobs with same group name are serialized
+      cancel-in-progress: false      # false = queue, true = cancel older
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # ── RETRY (Jenkins: retry(3) { sh 'cmd' }) ──────────
+      # No "retry:" block on jobs — retry is per-step via continue-on-error + logic
+      # OR use a dedicated action
+      - name: Flaky step with retry
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 5
+          max_attempts: 3
+          retry_wait_seconds: 10
+          command: |
+            echo "Attempt number..."
+            # Simulate flaky network call
+            curl -f https://example.com/api/health
+
+      # ── Manual retry without action ──
+      - name: Retry manually with shell loop
+        run: |
+          MAX_RETRIES=3
+          RETRY_DELAY=5
+          attempt=1
+          until curl -f https://example.com || [ $attempt -ge $MAX_RETRIES ]; do
+            echo "Attempt $attempt failed. Retrying in ${RETRY_DELAY}s..."
+            sleep $RETRY_DELAY
+            attempt=$((attempt + 1))
+          done
+
+  # ── MATRIX STRATEGY (Jenkins: parallel{} with parameters) ─
+  # Run same job with different configurations simultaneously
+  # Jenkins equivalent: parallel stages or a parameterized matrix
+  matrix-build:
+    name: "Matrix: ${{ matrix.os }} / Node ${{ matrix.node }}"
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false        # Jenkins: failFast false in parallel{}
+                              # true = cancel all matrix jobs if one fails
+                              # false = let all run even if one fails
+      matrix:
+        os: [ ubuntu-latest, windows-latest, macos-latest ]
+        node: [ 18, 20, 22 ]
+        # Creates 3 × 3 = 9 jobs running in parallel
+
+        # EXCLUDE specific combinations
+        exclude:
+          - os: windows-latest
+            node: 18         # skip Windows + Node 18 combo
+
+        # ADD extra combinations that don't fit the grid
+        include:
+          - os: ubuntu-latest
+            node: 20
+            extra-flag: "--experimental"   # add extra var to specific combo
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js ${{ matrix.node }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Use matrix extra vars
+        if: matrix.extra-flag != ''
+        run: echo "Running with extra flag: ${{ matrix.extra-flag }}"
+
+  # ── PERMISSIONS (least-privilege principle for GITHUB_TOKEN) ──
+  # Default GITHUB_TOKEN has read for all, write for contents.
+  # Restrict it per-job for security (DevSecOps best practice!)
+  restricted-permissions:
+    name: Least Privilege Token
+    runs-on: ubuntu-latest
+
+    # Only grant what this job needs
+    permissions:
+      contents: read           # read the repo
+      packages: write          # push to GitHub Container Registry
+      issues: write            # create/comment on issues
+      pull-requests: write     # comment on PRs
+      id-token: write          # needed for OIDC (AWS assume role without static keys)
+      # Default = none for anything not listed
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # OIDC — assume AWS role WITHOUT storing Access Keys as secrets!
+      # Jenkins equivalent: withAWS(roleArn:'arn:aws:iam::...')  (needs plugin)
+      - name: Configure AWS via OIDC (no static keys!)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/GitHubActionsRole
+          aws-region: us-east-1
+          # No aws-access-key-id or aws-secret-access-key needed!
+
+      - run: aws sts get-caller-identity
+
+  # ── RUNNER SELECTION ────────────────────────────────────────
+  runner-options:
+    name: Runner Options Demo
+    strategy:
+      matrix:
+        runner:
+          - ubuntu-latest        # GitHub-hosted (free for public repos)
+          - ubuntu-22.04         # Specific Ubuntu version
+          - self-hosted          # Your own machine (Jenkins-like)
+          # - [ self-hosted, linux, eks-node ]  # labeled self-hosted
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: true     # don't fail the whole matrix if self-hosted is unavailable
+
+    steps:
+      - run: echo "Running on $RUNNER_OS ($RUNNER_ARCH)"
+      - run: uname -a

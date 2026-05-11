@@ -1,0 +1,122 @@
+# ============================================================
+# 08b - REUSABLE WORKFLOW (CALLED / CALLEE)
+# ============================================================
+#
+# This is the SHARED LIBRARY equivalent — the template that
+# other workflows call. It is triggered by "workflow_call".
+#
+# JENKINS EQUIVALENT (vars/buildAndDeploy.groovy):
+#   def call(Map config) {
+#     pipeline {
+#       stages {
+#         stage('Build') { steps { sh "docker build -t ${config.appName}:${config.tag} ." } }
+#         stage('Deploy') { steps { sh "kubectl set image ..." } }
+#       }
+#     }
+#   }
+
+name: 08b - Reusable Called Workflow
+
+# workflow_call = this file is a CALLABLE template, not triggered directly
+on:
+  workflow_call:
+
+    # ── Inputs (like Jenkins shared lib function parameters) ──
+    inputs:
+      app-name:
+        description: Application name
+        required: true
+        type: string
+      environment:
+        description: Target environment
+        required: false
+        type: string
+        default: staging
+      image-tag:
+        description: Docker image tag (git SHA or version)
+        required: true
+        type: string
+      push-image:
+        description: Push to registry
+        required: false
+        type: boolean
+        default: true
+
+    # ── Secrets (caller passes these in — not inherited automatically) ──
+    secrets:
+      docker-password:
+        required: true
+      aws-role-arn:
+        required: false
+
+    # ── Outputs (like Jenkins shared lib returning values) ──
+    outputs:
+      image-tag:
+        description: Full image tag that was built and pushed
+        value: ${{ jobs.build.outputs.full-image-tag }}
+      version:
+        description: App version from pom.xml or package.json
+        value: ${{ jobs.build.outputs.app-version }}
+
+jobs:
+
+  build:
+    name: Build [${{ inputs.environment }}]
+    runs-on: ubuntu-latest
+
+    # Map outputs from steps to job outputs
+    outputs:
+      full-image-tag: ${{ steps.tag.outputs.full-tag }}
+      app-version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute full image tag
+        id: tag
+        run: |
+          FULL_TAG="ghcr.io/${{ github.repository_owner }}/${{ inputs.app-name }}:${{ inputs.image-tag }}"
+          echo "full-tag=$FULL_TAG" >> $GITHUB_OUTPUT
+          echo "Full image tag: $FULL_TAG"
+
+      - name: Get app version
+        id: version
+        run: |
+          # Read from package.json or pom.xml
+          VERSION=$(node -p "require('./package.json').version" 2>/dev/null || echo "1.0.0")
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Build Docker image
+        run: |
+          echo "Building ${{ steps.tag.outputs.full-tag }}..."
+          # docker build -t ${{ steps.tag.outputs.full-tag }} .
+
+      - name: Push Docker image
+        if: inputs.push-image == true
+        run: |
+          echo "Pushing ${{ steps.tag.outputs.full-tag }}..."
+          # echo "${{ secrets.docker-password }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          # docker push ${{ steps.tag.outputs.full-tag }}
+
+  deploy:
+    name: Deploy [${{ inputs.environment }}]
+    needs: build
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}   # triggers manual approval if configured
+
+    steps:
+      - name: Configure AWS via OIDC
+        if: inputs.aws-role-arn != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.aws-role-arn }}
+          aws-region: us-east-1
+
+      - name: Deploy to EKS
+        run: |
+          echo "Deploying ${{ needs.build.outputs.full-image-tag }} to ${{ inputs.environment }}..."
+          # aws eks update-kubeconfig --name my-cluster-${{ inputs.environment }} --region us-east-1
+          # kubectl set image deployment/${{ inputs.app-name }} \
+          #   ${{ inputs.app-name }}=${{ needs.build.outputs.full-image-tag }} \
+          #   --namespace ${{ inputs.environment }}
+          # kubectl rollout status deployment/${{ inputs.app-name }} --namespace ${{ inputs.environment }}

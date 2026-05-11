@@ -1,0 +1,128 @@
+# ============================================================
+# 02 - TRIGGERS (Jenkins Equivalent: triggers{} block)
+# ============================================================
+#
+# JENKINS EQUIVALENT:
+# triggers {
+#   pollSCM('H/5 * * * *')        → on.schedule (cron)
+#   githubPush()                   → on.push
+#   cron('0 8 * * 1-5')           → on.schedule
+# }
+#
+# GITHUB ACTIONS TRIGGER TYPES:
+#   push              - code pushed to branch/tag
+#   pull_request      - PR opened/updated/merged
+#   schedule          - cron-based (UTC timezone always)
+#   workflow_dispatch - manual trigger with optional inputs
+#   workflow_call     - called by another workflow (reusable)
+#   release           - GitHub release created/published
+#   issues            - issue opened/labeled etc.
+#   repository_dispatch - external API call triggers it
+
+name: 02 - Triggers Demo
+
+# ── All trigger types in one workflow ──────────────────────
+on:
+
+  # 1. Push trigger — like Jenkins "GitHub hook trigger for GITScm polling"
+  push:
+    branches:
+      - main
+      - develop
+      - 'release/**'          # glob pattern: release/1.0, release/2.x etc.
+    tags:
+      - 'v*'                  # triggers on v1.0, v2.3.1 etc.
+    paths:
+      - 'src/**'              # only if files under src/ changed
+      - '!src/**/*.md'        # but NOT if only .md files changed (! = exclude)
+
+  # 2. Pull Request trigger — Jenkins has no direct equivalent (needs plugin)
+  pull_request:
+    branches:
+      - main
+    types:                    # default types: opened, synchronize, reopened
+      - opened
+      - synchronize           # new commit pushed to PR branch
+      - reopened
+      - closed                # PR merged or closed
+
+  # 3. Schedule trigger — Jenkins: cron('0 8 * * 1-5')
+  # NOTE: GitHub runs schedules in UTC. Minimum interval is every 5 minutes.
+  # Actual run time may be delayed during high load periods.
+  schedule:
+    - cron: '0 8 * * 1-5'    # Mon-Fri at 8 AM UTC (Jenkins: H 8 * * 1-5)
+    - cron: '0 0 * * 0'      # Every Sunday midnight UTC (weekly cleanup)
+
+  # 4. Manual trigger with inputs — Jenkins: parameters{}
+  # Users fill a form in GitHub UI before running
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        default: 'staging'
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+      dry_run:
+        description: 'Dry run (no actual changes)'
+        required: false
+        default: true
+        type: boolean
+      version:
+        description: 'Version tag to deploy'
+        required: false
+        type: string
+
+  # 5. Release trigger — when a GitHub Release is published
+  release:
+    types: [ published ]
+
+# ── Jobs ───────────────────────────────────────────────────
+jobs:
+  detect-trigger:
+    name: Detect What Triggered This
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Show trigger context
+        run: |
+          echo "Event name    : $GITHUB_EVENT_NAME"
+          echo "Ref           : $GITHUB_REF"
+          echo "Ref type      : $GITHUB_REF_TYPE"   # branch or tag
+          echo "Actor         : $GITHUB_ACTOR"       # who triggered it
+          echo "Workflow      : $GITHUB_WORKFLOW"
+
+      # Conditional step based on trigger — Jenkins: when { triggeredBy 'TimerTrigger' }
+      - name: Only on schedule
+        if: github.event_name == 'schedule'
+        run: echo "This is a scheduled run (cron trigger)"
+
+      - name: Only on manual trigger
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          echo "Manual trigger by: $GITHUB_ACTOR"
+          echo "Environment input: ${{ inputs.environment }}"
+          echo "Dry run: ${{ inputs.dry_run }}"
+          echo "Version: ${{ inputs.version }}"
+
+      - name: Only on PR
+        if: github.event_name == 'pull_request'
+        run: |
+          echo "PR number : ${{ github.event.pull_request.number }}"
+          echo "PR title  : ${{ github.event.pull_request.title }}"
+          echo "PR author : ${{ github.event.pull_request.user.login }}"
+          echo "Base branch: ${{ github.event.pull_request.base.ref }}"
+          echo "Head branch: ${{ github.event.pull_request.head.ref }}"
+
+      - name: Only on push to tag
+        if: github.ref_type == 'tag'
+        run: echo "Tag pushed: ${{ github.ref_name }}"
+
+      - name: Only on release
+        if: github.event_name == 'release'
+        run: |
+          echo "Release name: ${{ github.event.release.name }}"
+          echo "Release tag : ${{ github.event.release.tag_name }}"

@@ -1,0 +1,173 @@
+# ============================================================
+# 06 - POST BUILD ACTIONS (Jenkins: post{} block)
+# ============================================================
+#
+# JENKINS EQUIVALENT:
+#   post {
+#     always   { }  → if: always()
+#     success  { }  → if: success()
+#     failure  { }  → if: failure()
+#     unstable { }  → if: (no direct equivalent — use failure())
+#     aborted  { }  → if: cancelled()
+#     cleanup  { }  → if: always() + specific cleanup steps
+#     changed  { }  → no direct equivalent (need custom logic)
+#   }
+#
+# GITHUB ACTIONS APPROACH:
+#   There is NO "post{}" block. Instead, use "if:" status functions on steps.
+#   For cleanup that must ALWAYS run, the key is: if: always()
+#
+# STATUS FUNCTIONS:
+#   success()   → current job succeeded so far
+#   failure()   → any step failed (unless continue-on-error: true)
+#   cancelled() → workflow was manually cancelled
+#   always()    → always runs (success + failure + cancelled)
+#
+# IMPORTANT: Status functions check the status AT THAT POINT in the job.
+# If step 1 fails and step 2 has if: success() → step 2 is SKIPPED.
+# If step 2 has if: always() → step 2 still RUNS.
+
+name: 06 - Post Build Actions
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+
+  # ── DEMO: Full post{} equivalent ─────────────────────────
+  build-with-post:
+    name: Build with Full Post Actions
+    runs-on: ubuntu-latest
+
+    steps:
+      # ── Main steps (like Jenkins stages) ──
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build application
+        id: build
+        run: |
+          echo "Building application..."
+          mvn clean package -DskipTests 2>/dev/null || echo "Build simulated (no pom.xml)"
+
+      - name: Run tests
+        id: test
+        run: |
+          echo "Running tests..."
+          # Intentionally succeed — change exit 1 to test failure path
+          exit 0
+
+      # ── POST: always (Jenkins: post { always { } }) ──────
+      - name: "[POST] Archive logs (always)"
+        if: always()
+        run: |
+          echo "Always runs — archiving logs..."
+          mkdir -p logs
+          echo "Build log content" > logs/build.log
+
+      - name: "[POST] Upload artifacts (always)"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: logs/
+          retention-days: 3
+
+      # ── POST: success (Jenkins: post { success { } }) ────
+      - name: "[POST] Notify Slack SUCCESS"
+        if: success()
+        run: |
+          echo "Sending SUCCESS notification to Slack..."
+          # curl -X POST ${{ secrets.SLACK_WEBHOOK }} \
+          #   -d '{"text": "✅ Build ${{ github.run_number }} succeeded on ${{ github.ref_name }}"}'
+
+      - name: "[POST] Tag release (on success)"
+        if: success() && github.ref_name == 'main'
+        run: |
+          echo "Tagging successful build: build-${{ github.run_number }}"
+          # git tag build-${{ github.run_number }}
+          # git push origin build-${{ github.run_number }}
+
+      # ── POST: failure (Jenkins: post { failure { } }) ────
+      - name: "[POST] Notify Slack FAILURE"
+        if: failure()
+        run: |
+          echo "Sending FAILURE alert to Slack..."
+          # curl -X POST ${{ secrets.SLACK_WEBHOOK }} \
+          #   -d '{"text": "❌ Build ${{ github.run_number }} FAILED on ${{ github.ref_name }}"}'
+
+      - name: "[POST] Create GitHub Issue on failure"
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `Build failure: Run #${context.runNumber}`,
+              body: `Workflow **${context.workflow}** failed on branch \`${context.ref}\`.\n\n[View run](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})`,
+              labels: ['bug', 'ci-failure']
+            });
+
+      # ── POST: cancelled (Jenkins: post { aborted { } }) ──
+      - name: "[POST] Cleanup on cancel"
+        if: cancelled()
+        run: |
+          echo "Job was cancelled — cleaning up temp resources..."
+          # kubectl delete job build-job-${{ github.run_number }} --ignore-not-found
+
+      # ── POST: cleanup (Jenkins: post { cleanup { } }) ────
+      # Always runs LAST — remove temp files, release locks etc.
+      - name: "[POST] Final cleanup (always, after everything)"
+        if: always()
+        run: |
+          echo "Final cleanup..."
+          rm -rf /tmp/build-cache-${{ github.run_id }} 2>/dev/null || true
+
+      # ── POST: changed (Jenkins: post { changed { } }) ────
+      # GitHub has no built-in "changed" — workaround with cached state
+      - name: "[POST] Detect status change (simulated)"
+        if: always()
+        run: |
+          # In real usage: store last run status in a cache or artifact
+          # and compare with current job status
+          CURRENT_STATUS="${{ job.status }}"
+          echo "Current build status: $CURRENT_STATUS"
+          # If you had stored previous: PREV_STATUS=$(cat .last-build-status)
+          # if [ "$CURRENT_STATUS" != "$PREV_STATUS" ]; then echo "STATUS CHANGED!"; fi
+
+  # ── DEMO: continue-on-error (Jenkins: catchError{}) ──────
+  continue-on-error-demo:
+    name: Continue on Error Demo
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Step that fails but pipeline continues
+        continue-on-error: true     # Jenkins: catchError(buildResult:'SUCCESS') { sh '...' }
+        run: |
+          echo "This step will fail..."
+          exit 1
+
+      - name: This still runs despite previous failure
+        run: echo "Continued despite previous step failing (continue-on-error: true)"
+
+      - name: Check the outcome of the failed step
+        run: |
+          echo "Failed step outcome: ${{ steps.*.outcome }}"
+          # Job status is still SUCCESS because of continue-on-error
+
+  # ── DEMO: timeout (Jenkins: timeout(time:5, unit:'MINUTES') { }) ──
+  timeout-demo:
+    name: Timeout Demo
+    runs-on: ubuntu-latest
+    timeout-minutes: 10             # Jenkins: options { timeout(time:10, unit:'MINUTES') }
+
+    steps:
+      - name: Step with its own timeout
+        timeout-minutes: 2          # step-level timeout
+        run: |
+          echo "Starting long running task..."
+          sleep 10   # will be killed if > 2 minutes
+          echo "Done"

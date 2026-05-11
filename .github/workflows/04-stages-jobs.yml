@@ -1,0 +1,189 @@
+# ============================================================
+# 04 - STAGES / JOBS & STEPS (Jenkins: stages{} / stage{})
+# ============================================================
+#
+# JENKINS vs GITHUB ACTIONS MENTAL MODEL:
+#
+#  Jenkins Pipeline         GitHub Actions
+#  ─────────────────────    ──────────────────────────────
+#  pipeline                 workflow (.yml file)
+#  agent                    runs-on (per job)
+#  stages                   jobs: (collection of jobs)
+#  stage('Build')           build: (job key)
+#  steps                    steps:
+#  sh 'cmd'                 run: cmd
+#  script { groovy }        run: | (multi-line shell)
+#  parallel { }             jobs with no "needs:" run in parallel
+#  stash/unstash            actions/upload-artifact + download-artifact
+#
+# KEY DIFFERENCE:
+#   In Jenkins, stages run SEQUENTIALLY on the SAME agent by default.
+#   In GitHub Actions, jobs run in PARALLEL by default on SEPARATE runners.
+#   Use "needs:" to create sequential dependencies between jobs.
+
+name: 04 - Stages / Jobs / Steps
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  APP_NAME: "devsecops-app"
+
+jobs:
+
+  # ══════════════════════════════════════════
+  # STAGE 1: Build (Jenkins: stage('Build'))
+  # ══════════════════════════════════════════
+  build:
+    name: "Stage: Build"
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4     # Jenkins: checkout scm
+
+      - name: Set up JDK 21           # Jenkins: tool name:'JDK21', type:'jdk'
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Build with Maven        # Jenkins: sh 'mvn clean package'
+        run: mvn clean package -DskipTests
+
+      # Upload artifact — Jenkins: stash(name:'jar', includes:'target/*.jar')
+      - name: Upload JAR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-jar
+          path: target/*.jar
+          retention-days: 5           # auto-delete after 5 days
+
+  # ══════════════════════════════════════════
+  # STAGE 2: Test (runs AFTER build — uses "needs")
+  # ══════════════════════════════════════════
+  test:
+    name: "Stage: Test"
+    runs-on: ubuntu-latest
+    needs: build                      # Jenkins: sequential by default; this makes it explicit
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      # Download artifact from build job — Jenkins: unstash('jar')
+      - name: Download JAR artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: app-jar
+          path: target/
+
+      - name: Run unit tests
+        run: mvn test
+
+      - name: Publish test results    # Jenkins: junit 'target/surefire-reports/*.xml'
+        uses: actions/upload-artifact@v4
+        if: always()                  # upload even if tests fail (Jenkins: post { always { junit } })
+        with:
+          name: test-results
+          path: target/surefire-reports/
+
+  # ══════════════════════════════════════════
+  # STAGE 3a & 3b: Code Quality + Security Scan run in PARALLEL
+  # Both depend on "build", neither depends on each other
+  # Jenkins: parallel { stage('Quality') {} stage('Security') {} }
+  # ══════════════════════════════════════════
+  code-quality:
+    name: "Stage: Code Quality"
+    runs-on: ubuntu-latest
+    needs: build                      # starts when build finishes
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run SonarQube scan
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          echo "Running SonarQube analysis..."
+          # mvn sonar:sonar -Dsonar.projectKey=myapp -Dsonar.host.url=${{ vars.SONAR_URL }}
+
+  security-scan:
+    name: "Stage: Security Scan"
+    runs-on: ubuntu-latest
+    needs: build                      # starts when build finishes (parallel with code-quality)
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'table'
+          exit-code: '0'             # don't fail on findings for now
+
+  # ══════════════════════════════════════════
+  # STAGE 4: Docker Build (needs build + both quality gates)
+  # ══════════════════════════════════════════
+  docker-build:
+    name: "Stage: Docker Build"
+    runs-on: ubuntu-latest
+    needs: [test, code-quality, security-scan]   # waits for ALL three
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: app-jar
+          path: target/
+
+      - name: Set image tag
+        run: echo "IMAGE_TAG=ghcr.io/${{ github.repository_owner }}/$APP_NAME:${GITHUB_SHA::8}" >> $GITHUB_ENV
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}  # auto-provided, no setup needed
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ${{ env.IMAGE_TAG }}
+
+  # ══════════════════════════════════════════
+  # STAGE 5: Deploy — runs last
+  # ══════════════════════════════════════════
+  deploy-staging:
+    name: "Stage: Deploy to Staging"
+    runs-on: ubuntu-latest
+    needs: docker-build
+    environment: staging              # requires manual approval if configured in GitHub
+
+    steps:
+      - name: Deploy to EKS
+        run: |
+          echo "Deploying $IMAGE_TAG to staging EKS cluster..."
+          # kubectl set image deployment/$APP_NAME $APP_NAME=$IMAGE_TAG
+
+# ── Job dependency graph (visualize with: needs:) ──────────
+#
+#   build
+#     ├── test
+#     ├── code-quality  (parallel)
+#     └── security-scan (parallel)
+#              └─── docker-build (waits for all three)
+#                        └── deploy-staging

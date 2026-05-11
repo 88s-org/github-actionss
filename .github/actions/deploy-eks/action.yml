@@ -1,0 +1,135 @@
+# ============================================================
+# COMPOSITE ACTION: Deploy to AWS EKS
+# ============================================================
+#
+# Jenkins equivalent (vars/deployToEks.groovy):
+#   def call(Map config) {
+#     sh "aws eks update-kubeconfig --name ${config.cluster}"
+#     sh "kubectl set image deployment/${config.app} ..."
+#   }
+#
+# Usage in a workflow:
+#   - uses: ./.github/actions/deploy-eks
+#     with:
+#       cluster-name: my-cluster
+#       namespace: staging
+#       image-tag: abc123
+#
+# This composite action:
+#   1. Configures AWS credentials via OIDC
+#   2. Updates kubeconfig for the target EKS cluster
+#   3. Deploys using kubectl or Helm
+#   4. Waits for rollout and reports status
+
+name: Deploy to EKS
+description: Configure AWS OIDC, update kubeconfig, and deploy to EKS
+
+# ── Inputs (like Jenkins method parameters) ──────────────
+inputs:
+  cluster-name:
+    description: EKS cluster name
+    required: true
+  namespace:
+    description: Kubernetes namespace
+    required: true
+    default: default
+  image-tag:
+    description: Docker image tag to deploy
+    required: true
+  app-name:
+    description: Application / Helm release name
+    required: false
+    default: devsecops-app
+  aws-role-arn:
+    description: IAM Role ARN to assume via OIDC
+    required: true
+  aws-region:
+    description: AWS region
+    required: false
+    default: us-east-1
+  helm-values-file:
+    description: Path to Helm values file
+    required: false
+    default: helm/values.yaml
+
+# ── Outputs ──────────────────────────────────────────────
+outputs:
+  pod-count:
+    description: Number of running pods after deployment
+    value: ${{ steps.verify.outputs.pod-count }}
+  deploy-url:
+    description: Load balancer URL of deployed service
+    value: ${{ steps.get-url.outputs.url }}
+
+# ── Steps (runs inline in caller's job) ──────────────────
+runs:
+  using: composite    # MUST be "composite" for composite actions
+
+  steps:
+    - name: Configure AWS credentials via OIDC
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ inputs.aws-role-arn }}
+        aws-region: ${{ inputs.aws-region }}
+
+    - name: Update kubeconfig
+      shell: bash
+      run: |
+        echo "Configuring kubectl for cluster: ${{ inputs.cluster-name }}"
+        aws eks update-kubeconfig \
+          --name ${{ inputs.cluster-name }} \
+          --region ${{ inputs.aws-region }}
+
+    - name: Create namespace if not exists
+      shell: bash
+      run: |
+        kubectl create namespace ${{ inputs.namespace }} \
+          --dry-run=client -o yaml | kubectl apply -f -
+
+    - name: Deploy with Helm
+      shell: bash
+      run: |
+        echo "Deploying ${{ inputs.app-name }}:${{ inputs.image-tag }} to ${{ inputs.namespace }}"
+        helm upgrade --install ${{ inputs.app-name }} ./helm/${{ inputs.app-name }} \
+          --namespace ${{ inputs.namespace }} \
+          -f ${{ inputs.helm-values-file }} \
+          --set image.tag=${{ inputs.image-tag }} \
+          --wait \
+          --atomic \
+          --timeout 5m
+
+    - name: Verify rollout
+      id: verify
+      shell: bash
+      run: |
+        kubectl rollout status deployment/${{ inputs.app-name }} \
+          --namespace ${{ inputs.namespace }}
+
+        POD_COUNT=$(kubectl get pods -n ${{ inputs.namespace }} \
+          -l app=${{ inputs.app-name }} \
+          --field-selector=status.phase=Running \
+          --no-headers | wc -l)
+
+        echo "pod-count=$POD_COUNT" >> $GITHUB_OUTPUT
+        echo "Running pods: $POD_COUNT"
+
+    - name: Get service URL
+      id: get-url
+      shell: bash
+      run: |
+        URL=$(kubectl get svc ${{ inputs.app-name }} \
+          -n ${{ inputs.namespace }} \
+          -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || echo "pending")
+        echo "url=http://$URL" >> $GITHUB_OUTPUT
+        echo "Service URL: http://$URL"
+
+    - name: Print deployment summary
+      shell: bash
+      run: |
+        echo "═══════════════════════════════════════"
+        echo "  DEPLOYMENT COMPLETE"
+        echo "  Cluster  : ${{ inputs.cluster-name }}"
+        echo "  Namespace: ${{ inputs.namespace }}"
+        echo "  App      : ${{ inputs.app-name }}"
+        echo "  Image Tag: ${{ inputs.image-tag }}"
+        echo "═══════════════════════════════════════"

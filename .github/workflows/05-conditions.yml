@@ -1,0 +1,164 @@
+# ============================================================
+# 05 - CONDITIONS (Jenkins Equivalent: when{} block)
+# ============================================================
+#
+# JENKINS EQUIVALENT:
+#   when { branch 'main' }                → if: github.ref_name == 'main'
+#   when { environment name:'prod' }      → if: github.event.inputs.env == 'prod'
+#   when { expression { ... } }          → if: with any expression
+#   when { not { branch 'main' } }        → if: github.ref_name != 'main'
+#   when { anyOf { branch 'a'; branch 'b' } } → if: contains('a b', github.ref_name)
+#
+# GITHUB ACTIONS "if:" SYNTAX:
+#   - Uses expression language: ${{ expression }} but inside if: no need for ${{ }}
+#   - Available contexts: github, env, vars, secrets, needs, steps, job, runner, inputs
+#   - Functions: contains(), startsWith(), endsWith(), format(), join(), toJSON(), fromJSON()
+#   - Status functions: success(), failure(), cancelled(), always()
+#
+# if: can be placed on:
+#   - jobs         (skip entire job)
+#   - steps        (skip a single step)
+
+name: 05 - Conditions (when{} equivalent)
+
+on:
+  push:
+    branches: [ main, develop, 'feature/**', 'release/**' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        options: [ dev, staging, prod ]
+        default: dev
+
+env:
+  APP_NAME: devsecops-app
+
+jobs:
+
+  # ── JOB-LEVEL CONDITIONS ──────────────────────────────────
+
+  # Only runs on main branch — Jenkins: when { branch 'main' }
+  only-on-main:
+    name: Only on main branch
+    runs-on: ubuntu-latest
+    if: github.ref_name == 'main'
+    steps:
+      - run: echo "Running because we are on main branch"
+
+  # Only runs on PRs — Jenkins: when { changeRequest() }
+  only-on-pr:
+    name: Only on Pull Requests
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - run: echo "PR from ${{ github.head_ref }} → ${{ github.base_ref }}"
+
+  # Skip on draft PRs
+  skip-draft-pr:
+    name: Skip Draft PRs
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    steps:
+      - run: echo "Not a draft PR, proceeding..."
+
+  # Only on tag push — Jenkins: when { tag 'v*' }
+  only-on-tag:
+    name: Only on version tags
+    runs-on: ubuntu-latest
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    steps:
+      - run: echo "Tag release: ${{ github.ref_name }}"
+
+  # ── STEP-LEVEL CONDITIONS (most common) ───────────────────
+  step-conditions:
+    name: Step-level conditions
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # ── Condition based on branch ──
+      - name: Run only on main
+        if: github.ref_name == 'main'
+        run: echo "This step only runs on main"
+
+      - name: Run on feature branches
+        if: startsWith(github.ref_name, 'feature/')
+        run: echo "Feature branch: ${{ github.ref_name }}"
+
+      # ── Condition based on file changes ──
+      - name: Check if Dockerfile changed
+        id: dockerfile-check        # give step an id to reference its output
+        run: |
+          if git diff --name-only HEAD~1 | grep -q "Dockerfile"; then
+            echo "changed=true" >> $GITHUB_OUTPUT    # set output variable
+          else
+            echo "changed=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Build Docker image (only if Dockerfile changed)
+        if: steps.dockerfile-check.outputs.changed == 'true'
+        run: echo "Dockerfile changed, rebuilding image..."
+
+      # ── Condition based on manual input ──
+      - name: Deploy to PROD (manual trigger, prod env only)
+        if: github.event_name == 'workflow_dispatch' && inputs.environment == 'prod'
+        run: echo "Production deployment triggered by ${{ github.actor }}"
+
+      # ── Status-based conditions (like Jenkins post{}) ──
+      - name: A step that might fail
+        id: risky-step
+        run: |
+          echo "Simulating work..."
+          # exit 1  # uncomment to test failure conditions
+
+      - name: Runs only if previous step succeeded
+        if: success()              # Jenkins: post { success { } }
+        run: echo "Previous step succeeded!"
+
+      - name: Runs only if previous step failed
+        if: failure()              # Jenkins: post { failure { } }
+        run: echo "Something failed! Sending alert..."
+
+      - name: Runs ALWAYS regardless of failure
+        if: always()               # Jenkins: post { always { } }
+        run: echo "This always runs — cleanup, notifications, etc."
+
+      - name: Runs if job was cancelled
+        if: cancelled()            # Jenkins: post { aborted { } }
+        run: echo "Job was cancelled!"
+
+      # ── Condition on a specific step's result ──
+      - name: Check step outcome
+        if: steps.risky-step.outcome == 'success'
+        run: echo "risky-step specifically succeeded"
+
+      - name: Handle step failure gracefully
+        if: steps.risky-step.outcome == 'failure'
+        run: echo "risky-step failed, taking fallback action"
+
+  # ── COMPLEX CONDITIONS with multiple expressions ──
+  complex-conditions:
+    name: Complex Multi-condition Logic
+    runs-on: ubuntu-latest
+    # Jenkins: when { allOf { branch 'main'; not { changeRequest() } } }
+    if: |
+      github.ref_name == 'main' &&
+      github.event_name != 'pull_request' &&
+      !contains(github.event.head_commit.message, '[skip ci]')
+
+    steps:
+      - run: echo "On main, not a PR, and commit message doesn't say [skip ci]"
+
+      # String contains check — Jenkins: when { expression { env.MSG.contains('deploy') } }
+      - name: Check commit message for keyword
+        if: contains(github.event.head_commit.message, 'deploy')
+        run: echo "Commit message contains 'deploy' — triggering deployment"
+
+      # Multiple branch match — Jenkins: when { anyOf { branch 'main'; branch 'develop' } }
+      - name: Run on main OR develop
+        if: contains(fromJSON('["main", "develop"]'), github.ref_name)
+        run: echo "Running on ${{ github.ref_name }}"
